@@ -4217,6 +4217,10 @@ function IdleShotSection({
 }) {
   // 番手の選択パネルの開閉。次の計測に入るとこのコンポーネントごと外れるため自然に閉じる。
   const [clubPickerOpen, setClubPickerOpen] = useState(false);
+  // 取り消しの確認表示（誤タップ対策）。どのショットに対する確認かを shotId で持つことで、
+  // 新しいショットを記録すると（lastShot が別の1件に変わると）自動的に閉じる。
+  const [undoConfirmShotId, setUndoConfirmShotId] = useState<string | null>(null);
+  const undoConfirmOpen = !!lastShot && undoConfirmShotId === lastShot.shotId;
   const clubLabel = lastShot?.club ? (CLUB_LABELS[lastShot.club as Club] ?? lastShot.club) : null;
   return (
     <div className="space-y-1.5">
@@ -4226,12 +4230,54 @@ function IdleShotSection({
         </p>
       )}
       {/* 直前のショット＝保存済みの1件。「打った後」で自動保存になったため、
-          ここに取り消し導線を置く（論理削除。物理削除はしない）。 */}
+          ここに取り消し導線を置く（論理削除。物理削除はしない）。
+          取り消しリンクは枠の右上に置き、残り距離カードから離す（保存直後の
+          レイアウト切替で残り距離ボタンの位置に来て誤タップされたため）。
+          押してもすぐ削除せず、枠内の確認で［取り消す］を押したときだけ削除する。 */}
       {lastShot && (
         <div className="rounded-xl bg-green-50 border border-green-200 px-3 py-2 space-y-1">
+          {!undoConfirmOpen && (
+            <div className="flex justify-end">
+              <button
+                onClick={() => setUndoConfirmShotId(lastShot.shotId)}
+                disabled={undoing}
+                className="text-base text-blue-600 hover:text-blue-800 underline
+                           py-1 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                ↩ 直前の記録を取り消す
+              </button>
+            </div>
+          )}
           <p className="text-center text-lg text-green-800 tabular-nums font-bold">
             ✅ 第{lastShot.shotNumber}打 {lastShot.distanceYards}ヤード（{lastShot.distanceMeters}m）を記録しました
           </p>
+          {undoConfirmOpen && (
+            <div className="rounded-lg bg-white border border-red-200 px-3 py-2 space-y-2">
+              <p className="text-center text-lg text-red-700 tabular-nums font-bold">
+                第{lastShot.shotNumber}打 {lastShot.distanceYards}ヤードを取り消しますか？
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={onUndoLastShot}
+                  disabled={undoing}
+                  className="py-3 rounded-lg text-base font-bold bg-red-600 hover:bg-red-700
+                             active:bg-red-800 text-white transition-colors
+                             disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {undoing ? "取り消し中..." : "取り消す"}
+                </button>
+                <button
+                  onClick={() => setUndoConfirmShotId(null)}
+                  disabled={undoing}
+                  className="py-3 rounded-lg text-base font-bold bg-white border border-gray-300
+                             text-gray-700 hover:bg-gray-50 transition-colors
+                             disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  やめる
+                </button>
+              </div>
+            </div>
+          )}
           {/* 番手（パー4/5の第1打は自動で1W）。その場で付け替えられる。 */}
           {clubLabel && (
             <button
@@ -4270,14 +4316,6 @@ function IdleShotSection({
               ))}
             </div>
           )}
-          <button
-            onClick={onUndoLastShot}
-            disabled={undoing}
-            className="block mx-auto text-base text-blue-600 hover:text-blue-800 underline
-                       py-1 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {undoing ? "取り消し中..." : "↩ 直前の記録を取り消す"}
-          </button>
         </div>
       )}
       {/* キャンセルの取り消し（誤タップ対策）。見た目は「直前の記録を取り消す」に合わせる。 */}
