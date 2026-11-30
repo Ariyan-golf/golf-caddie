@@ -10,7 +10,10 @@ export default function AiManagerPage() {
         <a href="/" className="flex items-center gap-1 text-green-600 text-sm font-medium mb-2">
           ← ホームに戻る
         </a>
-        <h1 className="text-2xl font-bold text-green-800">🤖 AIマネージャー</h1>
+        <h1 className="text-2xl font-bold text-green-800">
+          {/* Claude API を使う機能の一時停止中は「AI」を外した表記にする（lib/aiApi.ts） */}
+          {isAiApiEnabled() ? "🤖 AIマネージャー" : "🤖 ルール・コース情報"}
+        </h1>
         <p className="text-base text-green-600 mt-1">
           {/* Claude API を使う機能の一時停止中は案内文を差し替える（lib/aiApi.ts） */}
           {isAiApiEnabled() ? "ゴルフ場のコース情報をAIが案内します" : "コース情報の案内は準備中です"}

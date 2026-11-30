@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import LineLoginButton from "@/components/LineLoginButton";
+import { isAiApiEnabled } from "@/lib/aiApi";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -40,7 +41,10 @@ export default function LoginPage() {
             <span className="text-3xl">⛳</span>
           </div>
           <h1 className="text-2xl font-bold text-green-800">Golf Caddie AI</h1>
-          <p className="text-green-600 text-sm mt-1">AIがあなたのスコアを改善します</p>
+          <p className="text-green-600 text-sm mt-1">
+            {/* Claude API を使う機能の一時停止中は「AI」を外した表記にする（lib/aiApi.ts） */}
+            {isAiApiEnabled() ? "AIがあなたのスコアを改善します" : "あなたのデータで、スコアアップを応援します"}
+          </p>
         </div>
 
         <div className="card">

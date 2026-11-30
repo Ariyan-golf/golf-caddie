@@ -14,6 +14,7 @@ import { putHole, putShot, putScoreUpdate, putShotUpdate, putRoundUpdate, putSho
 import { saveActiveRound, clearActiveRound, readActiveRound, type ActiveRoundSnapshot } from "@/lib/activeRound";
 import { hasPendingForRound } from "@/lib/offline/pending";
 import { analyzeRound } from "@/lib/roundAnalysis";
+import { isAiApiEnabled } from "@/lib/aiApi";
 import Link from "next/link";
 import { GpsIndicator } from "./GpsIndicator";
 import { CompactCompass } from "./CompactCompass";
@@ -2125,7 +2126,8 @@ function RemainingDistanceCard({
                      bg-pink-500 hover:bg-pink-600 active:bg-pink-700 text-white
                      transition-colors active:scale-95"
         >
-          🏌️ AIキャディに聞く（距離は手動入力）
+          {/* Claude API を使う機能の一時停止中は「AI」を外した表記にする（lib/aiApi.ts） */}
+          {isAiApiEnabled() ? "🏌️ AIキャディに聞く（距離は手動入力）" : "🏌️ キャディに聞く（距離は手動入力）"}
         </button>
       </div>
     );
@@ -2165,7 +2167,7 @@ function RemainingDistanceCard({
                      bg-pink-500 hover:bg-pink-600 active:bg-pink-700 text-white
                      transition-colors active:scale-95"
         >
-          🏌️ AIキャディに聞く
+          {isAiApiEnabled() ? "🏌️ AIキャディに聞く" : "🏌️ キャディに聞く"}
         </button>
       </div>
       {error && (
@@ -3516,7 +3518,7 @@ function RoundEndScreen({ onConfirm, confirming }: { onConfirm: () => void; conf
       <div className="flex flex-col items-center gap-5 max-w-sm w-full">
         <img
           src="/characters/ai.png"
-          alt="AIキャディ"
+          alt={isAiApiEnabled() ? "AIキャディ" : "キャディ"}
           className="w-28 h-28 object-contain drop-shadow-md"
         />
         <div className="bg-white border border-green-200 rounded-2xl p-5 shadow-sm text-center space-y-1">

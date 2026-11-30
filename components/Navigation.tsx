@@ -3,6 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
+import { isAiApiEnabled } from "@/lib/aiApi";
 
 interface NavItem {
   href: string;
@@ -15,7 +16,8 @@ const navItems: NavItem[] = [
   { href: "/",           label: "ホーム",    icon: "🏠" },
   { href: "/round",      label: "ラウンド",  icon: "⛳" },
   { href: "/ai-manager", label: "ルール",    icon: "🤖" },
-  { href: "/ai-caddie",  label: "AIキャディ", imgSrc: "/characters/ai.png" },
+  // Claude API を使う機能の一時停止中は表示名を「キャディ」にする（リンク先は同じ。lib/aiApi.ts）
+  { href: "/ai-caddie",  label: isAiApiEnabled() ? "AIキャディ" : "キャディ", imgSrc: "/characters/ai.png" },
   { href: "/history",    label: "スタッツ",  icon: "🗂️" },
 ];
 

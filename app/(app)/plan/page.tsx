@@ -2,6 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 import Link from "next/link";
 import { CancelButton } from "./CancelButton";
+import { isAiApiEnabled } from "@/lib/aiApi";
 
 // 現在の全機能を無料で提供しているため、プラン選択・決済の導線は持たない。
 // （ベータモードの有無にかかわらず同じ表示。退会のみここから行える）
@@ -9,8 +10,11 @@ const FEATURES = [
   "スコア記録（ラウンド数の上限なし・データの自動削除なし）",
   "GPS飛距離測定",
   "クラブ別平均飛距離の管理",
-  "AIキャディ（即座アドバイス。詳細アドバイスは準備中）",
-  "AIマネージャー（準備中）",
+  // Claude API を使う機能の一時停止中は「AI」を外し、準備中の旨を添える（lib/aiApi.ts）
+  isAiApiEnabled()
+    ? "AIキャディ（即座アドバイス・詳細アドバイス）"
+    : "キャディ（番手アドバイス。詳しいアドバイスは準備中）",
+  isAiApiEnabled() ? "AIマネージャー" : "ルール・コース情報（準備中）",
   "方位センサー連動コンパス＋グリーン方向",
   "グリーンセンター登録機能",
   "飛ばしっこGO（ランキング）",

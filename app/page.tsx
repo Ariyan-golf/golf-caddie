@@ -6,6 +6,7 @@ import Image from "next/image";
 import { Navigation } from "@/components/Navigation";
 import { LogoutButton } from "@/components/LogoutButton";
 import { ActiveRoundResume } from "@/components/ActiveRoundResume";
+import { isAiApiEnabled } from "@/lib/aiApi";
 import { ActiveRoundBanner } from "@/components/ActiveRoundBanner";
 import { InstallPrompt } from "@/components/InstallPrompt";
 import { RoundBarGraph } from "@/components/RoundBarGraph";
@@ -323,7 +324,10 @@ export default async function HomePage() {
                 style={{ width: 120, height: "auto" }}
               />
             </div>
-            <span className="font-semibold text-green-700 text-sm">AIキャディ</span>
+            <span className="font-semibold text-green-700 text-sm">
+              {/* Claude API を使う機能の一時停止中は「AI」を外した表記にする（lib/aiApi.ts） */}
+              {isAiApiEnabled() ? "AIキャディ" : "キャディ"}
+            </span>
           </Link>
         </div>
 

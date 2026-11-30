@@ -43,7 +43,10 @@ const CHARS: CharDef[] = [
   {
     id: "mika", name: "AIちゃん", imgSrc: "/characters/ai.png", emoji: "👧",
     tagline: "元気・初心者向け",
-    desc: "AIが状況に合わせてアドバイスしてくれる！",
+    // Claude API を使う機能の一時停止中は、定型文（番手選び）だけで動くことに合わせた紹介文にする（lib/aiApi.ts）
+    desc: isAiApiEnabled()
+      ? "AIが状況に合わせてアドバイスしてくれる！"
+      : "あなたの飛距離データから番手を選んでくれる！",
     card: "bg-pink-50 border-pink-200 hover:border-pink-400",
     bubble: "bg-pink-50 border-pink-200", accent: "text-pink-700",
     tag: "bg-pink-100 text-pink-600", tri: "#fce7f3",

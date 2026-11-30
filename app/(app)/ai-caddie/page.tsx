@@ -4,6 +4,7 @@ import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { getClubAverages } from "@/lib/club-averages";
 import type { ClubAverage } from "@/types";
 import { AiCaddieClient, type InitialContext } from "./AiCaddieClient";
+import { isAiApiEnabled } from "@/lib/aiApi";
 
 interface PageProps {
   // C8b ③: HoleRecorder からの遷移で round 文脈を受け取る。
@@ -115,7 +116,10 @@ export default async function AiCaddiePage({ searchParams }: PageProps) {
         <a href="/" className="flex items-center gap-1 text-green-600 text-sm font-medium mb-2">
           ← ホームに戻る
         </a>
-        <h1 className="text-2xl font-bold text-green-800">🏌️ AIキャディ</h1>
+        <h1 className="text-2xl font-bold text-green-800">
+          {/* Claude API を使う機能の一時停止中は「AI」を外した表記にする（lib/aiApi.ts） */}
+          {isAiApiEnabled() ? "🏌️ AIキャディ" : "🏌️ キャディ"}
+        </h1>
         <p className="text-base text-green-600 mt-1">
           GPSで残り距離を計測してキャラクターがコースアドバイスをお届けします
         </p>
