@@ -3710,6 +3710,19 @@ function RoundComplete({
     ? Math.round((totalFairway.kept / totalFairway.input) * 100)
     : null;
 
+  // パーオン率：「打数 − パット数 ≦ パー − 2」でパーオン。
+  // パー・打数・パットのどれかが未入力（null）のホールは分子・分母とも除外。
+  // 0パット（チップイン）は有効な値として判定に含める。
+  const girEligible = holes.filter(
+    (h) => h.par != null && h.score != null && h.putts != null,
+  );
+  const girHit = girEligible.filter(
+    (h) => (h.score as number) - (h.putts as number) <= h.par - 2,
+  ).length;
+  const girRate = girEligible.length > 0
+    ? Math.round((girHit / girEligible.length) * 100)
+    : null;
+
   const isEditable = pastView && mode === "score" && !!onUpdateHole;
   // FW編集だけは mode を問わない（shotモードのラウンドも過去表示から直せるように）。
   const isFairwayEditable = pastView && !!onUpdateHole;
@@ -3940,6 +3953,11 @@ function RoundComplete({
           <p className="text-sm opacity-70 mt-1">
             ⛳ FWキープ {totalFairway.kept}/{totalFairway.input}（{fairwayRate}%）
             <span className="ml-1">左{totalFairway.left}・右{totalFairway.right}</span>
+          </p>
+        )}
+        {girRate != null && (
+          <p className="text-sm opacity-70 mt-1">
+            🎯 パーオン {girHit}/{girEligible.length}（{girRate}%）
           </p>
         )}
       </div>
