@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef } from "react";
+import { isAiApiEnabled, AI_API_DISABLED_MESSAGE } from "@/lib/aiApi";
 
 interface CourseInfo {
   course_name: string;
@@ -120,6 +121,32 @@ export function AiManagerClient() {
     };
     reader.readAsDataURL(file);
     clearImageResult();
+  }
+
+  // ルール確認・コース情報はどちらも Claude API を使うため、有料機能開始まで一時停止中
+  // （lib/aiApi.ts）。停止中は入力欄・ボタンを出さず、見出しと案内だけを小さく表示する。
+  if (!isAiApiEnabled()) {
+    return (
+      <div className="space-y-4">
+        <div className="card space-y-1">
+          <h2 className="text-lg font-bold text-green-800">📋 ルール確認</h2>
+          <p className="text-base text-green-900">公式のゴルフ規則は日本ゴルフ協会（JGA）が発行しています。</p>
+          <a
+            href="https://www.jga.or.jp/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-block text-base font-semibold text-green-700 underline"
+          >
+            JGAのサイトを開く
+          </a>
+          <p className="text-xs text-gray-400">AIによるルール確認は準備中です</p>
+        </div>
+        <div className="card space-y-1">
+          <h2 className="text-lg font-bold text-green-800">⛳ コース情報</h2>
+          <p className="text-xs text-gray-400">{AI_API_DISABLED_MESSAGE}</p>
+        </div>
+      </div>
+    );
   }
 
   return (

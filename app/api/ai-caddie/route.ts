@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { hasFullAccess } from "@/lib/day-pass";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
+import { isAiApiEnabled, AI_API_DISABLED_MESSAGE } from "@/lib/aiApi";
 
 function todayJSTBounds() {
   const nowMs = Date.now();
@@ -35,6 +36,12 @@ stepsは手順が不要な質問の場合は空配列[]にしてください。
 必ず実際のゴルフ規則に基づいて回答し、不確かな情報は含めないでください。`;
 
 export async function POST(request: Request) {
+  // Claude API を使う機能は有料機能開始まで一時停止中（lib/aiApi.ts）。
+  // 停止中は認証・DB・Claude API のいずれにも触れずに「停止中」を返す。
+  if (!isAiApiEnabled()) {
+    return NextResponse.json({ error: AI_API_DISABLED_MESSAGE, disabled: true }, { status: 503 });
+  }
+
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

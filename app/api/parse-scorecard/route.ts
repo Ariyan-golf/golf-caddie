@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isAiApiEnabled, AI_API_DISABLED_MESSAGE } from "@/lib/aiApi";
 import { createClient } from "@/lib/supabase/server";
 import { anthropic } from "@/lib/anthropic";
 
@@ -26,6 +27,12 @@ const PARSE_PROMPT = `このゴルフスコアカードの画像を解析して�
 - 数値は必ず整数で返す`;
 
 export async function POST(req: Request) {
+  // Claude API を使う機能は有料機能開始まで一時停止中（lib/aiApi.ts）。
+  // 停止中は認証・DB・Claude API のいずれにも触れずに「停止中」を返す。
+  if (!isAiApiEnabled()) {
+    return NextResponse.json({ error: AI_API_DISABLED_MESSAGE, disabled: true }, { status: 503 });
+  }
+
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

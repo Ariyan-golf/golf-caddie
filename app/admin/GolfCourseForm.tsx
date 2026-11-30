@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import QRCode from "qrcode";
 import { REGION_PREFECTURES } from "@/lib/region-prefectures";
+import { isAiApiEnabled, AI_API_DISABLED_MESSAGE } from "@/lib/aiApi";
 
 // ── Constants ─────────────────────────────────────────────────────────
 
@@ -501,8 +502,16 @@ export function GolfCourseForm() {
         {/* グリーン・ティー設定 */}
         <TeeEntriesSection tees={tees} onChange={setTees} />
 
-        {/* スコアカード写真アップロード */}
-        <ScorecardUploader onParsed={handleParsed} />
+        {/* スコアカード写真アップロード（Claude API）。有料機能開始まで一時停止中（lib/aiApi.ts）。
+            停止中は写真選択・解析ボタンを出さず、案内だけを小さく表示する。 */}
+        {isAiApiEnabled() ? (
+          <ScorecardUploader onParsed={handleParsed} />
+        ) : (
+          <div className="border border-dashed border-green-300 rounded-xl p-4 space-y-1 bg-green-50/40">
+            <p className="text-xs font-semibold text-green-700">スコアカード写真から自動入力</p>
+            <p className="text-xs text-gray-400">{AI_API_DISABLED_MESSAGE}</p>
+          </div>
+        )}
 
         {/* 18ホール入力テーブル */}
         <div>

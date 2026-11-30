@@ -5,6 +5,7 @@ import Image from "next/image";
 import type { Location, ClubAverage } from "@/types";
 import { fetchWeather, windArrowRotation, type WeatherData } from "@/lib/weather";
 import { pickClub, getInstantAdvice, type CharacterId, type ClubInfo } from "./templates";
+import { isAiApiEnabled, AI_API_DISABLED_MESSAGE } from "@/lib/aiApi";
 
 // C8b ③: HoleRecorder から「🏌️ AIキャディに聞く」で渡されるラウンド文脈。
 // null の場合は AIキャディタブからの直接アクセスとみなし、従来通り手動入力。
@@ -396,7 +397,11 @@ export function AiCaddieClient({ clubAverages, hasAccess, initialContext = null 
         <div className="space-y-3">
           {/* 現在の全機能を無料で提供しているため hasAccess は常に true（lib/day-pass.ts の hasFullAccess）。
               判定が false を返した場合の保険として、料金に触れない案内だけを残す。 */}
-          {!hasAccess ? (
+          {/* 詳細アドバイス（Claude API）は有料機能開始まで一時停止中（lib/aiApi.ts）。
+              停止中はボタン・入力欄を出さず、案内を小さく表示するだけにする。 */}
+          {!isAiApiEnabled() ? (
+            <p className="text-xs text-gray-400 text-center">{AI_API_DISABLED_MESSAGE}</p>
+          ) : !hasAccess ? (
             <div className="card bg-amber-50 border-amber-200 text-center space-y-2 py-4">
               <p className="text-sm font-semibold text-amber-800">詳細アドバイスは現在ご利用いただけません</p>
             </div>

@@ -1,4 +1,5 @@
 import { AiManagerClient } from "./AiManagerClient";
+import { isAiApiEnabled } from "@/lib/aiApi";
 
 // 現在の全機能を無料で提供しているため、会員限定のロック表示は持たない。
 // （ベータモードの有無にかかわらず誰でも利用可。API 側の判定も lib/day-pass.ts の hasFullAccess で常に許可）
@@ -11,7 +12,8 @@ export default function AiManagerPage() {
         </a>
         <h1 className="text-2xl font-bold text-green-800">🤖 AIマネージャー</h1>
         <p className="text-base text-green-600 mt-1">
-          ゴルフ場のコース情報をAIが案内します
+          {/* Claude API を使う機能の一時停止中は案内文を差し替える（lib/aiApi.ts） */}
+          {isAiApiEnabled() ? "ゴルフ場のコース情報をAIが案内します" : "コース情報の案内は準備中です"}
         </p>
       </div>
 
