@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Share2, Download, Copy, Check, X, ImagePlus, RotateCcw } from "lucide-react";
+import { Share2, Download, Copy, Check, ImagePlus, RotateCcw } from "lucide-react";
 import {
   RecordShareCard,
   type RecordShareVariant,
@@ -9,13 +9,14 @@ import {
 } from "./RecordShareCard";
 
 /**
- * ラウンド結果画面からの「記録カード」シェアボタン（飛ばしっこGO ランキング非依存）。
+ * スコアフォト画面（/round/[id]/share）の「記録カード」プレビュー＋シェア操作パネル。
+ * 旧 RecordShareButton のポップアップの中身を、画面に直接並べる形にしたもの（機能は同じ）。
  *
  * 画像生成（html-to-image の toPng）/ Web Share / ダウンロード / キャプションコピーの
  * 手順は既存 ShareCardButton と同じ流儀を、自己完結の新規部品としてコピー実装している。
  * 既存の ShareCard / ShareCardButton / SoloShareCard / SoloMeasure には一切依存しない。
  *
- * プレビューモーダルで：
+ * パネル内で：
  *   (a) カード種類①今日のラウンド ②ドライバー飛距離 を選択（②は記録が無ければ無効）
  *   (b)「背景写真を選ぶ」で端末の写真を選び、写真背景＋暗幕に切替（「写真を外す」で緑グラデへ）
  *   (c) シェアする / 画像を保存 / キャプションをコピー
@@ -32,7 +33,7 @@ const PREVIEW_SCALE = 0.25;
 // フォント埋め込み CSS のキャッシュ（初回だけ取得し、以降の toPng で使い回す）。
 let cachedFontCss: string | null = null;
 
-export interface RecordShareButtonProps {
+export interface RecordSharePanelProps {
   courseName:     string;
   roundDate:      string;          // YYYY-MM-DD
   totalScore:     number | null;
@@ -140,7 +141,7 @@ async function waitForAssets(node: HTMLElement, bgDataUrl: string | null) {
   );
 }
 
-export function RecordShareButton({
+export function RecordSharePanel({
   courseName,
   roundDate,
   totalScore,
@@ -148,7 +149,7 @@ export function RecordShareButton({
   avgDriverYards,
   maxDriverHole = null,
   holes,
-}: RecordShareButtonProps) {
+}: RecordSharePanelProps) {
   useNotoSansJp();
   const cardRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -166,7 +167,6 @@ export function RecordShareButton({
   // ドラッグでわずかに動いた直後に子要素の click が誤発火しないよう抑制するフラグ。
   const suppressNextClickRef = useRef(false);
 
-  const [previewOpen, setPreviewOpen] = useState(false);
   const [variant, setVariant] = useState<RecordShareVariant>("round");
   // round カードで飛距離行を表示するか（既定ON。1W記録が無いラウンドではトグルUI自体を出さない）。
   const [showDistance, setShowDistance] = useState(true);
@@ -199,7 +199,8 @@ export function RecordShareButton({
     };
     frame.addEventListener("touchmove", onTouchMove, { passive: false });
     return () => frame.removeEventListener("touchmove", onTouchMove);
-  }, [previewOpen]);
+    // プレビュー枠は画面表示と同時に常に存在するため、登録は初回マウント時の1回でよい。
+  }, []);
 
   const background: RecordShareBackground = bgDataUrl
     ? { type: "image", dataUrl: bgDataUrl }
@@ -232,21 +233,6 @@ export function RecordShareButton({
       `#GolfCaddieAI\n` +
       `${SHARE_URL}`
     );
-  }
-
-  function openPreview() {
-    setError(null);
-    setCopied(false);
-    setVariant("round");
-    setPreviewOpen(true);
-  }
-
-  function closePreview() {
-    if (busy) return; // 共有処理中は閉じさせない
-    setPreviewOpen(false);
-    setError(null);
-    setCopied(false);
-    setPreparedImage(null);
   }
 
   function onPickBackground(e: React.ChangeEvent<HTMLInputElement>) {
@@ -385,13 +371,12 @@ export function RecordShareButton({
     a.remove();
   }
 
-  // プレビューを開いた直後、および variant / 背景写真が変わったタイミングで
+  // 画面を開いた直後、および variant / 背景写真が変わったタイミングで
   // あらかじめ画像を生成しておく（事前生成方式）。
   // タップ後に生成すると、生成に数秒かかった場合に iOS のユーザー操作有効期限が切れ、
   // navigator.share が NotAllowedError で拒否されてしまう。生成はここで済ませておき、
   // タップ時は生成を挟まず即共有することで確実にシートを開く。
   useEffect(() => {
-    if (!previewOpen) return;
     let cancelled = false;
     setPreparedImage(null);
     setError(null);
@@ -424,11 +409,11 @@ export function RecordShareButton({
     return () => {
       cancelled = true;
     };
-    // generatePng は毎レンダー再生成されるが、実質の依存は previewOpen / variant / bgDataUrl / showDistance / backgroundOffset。
+    // generatePng は毎レンダー再生成されるが、実質の依存は variant / bgDataUrl / showDistance / backgroundOffset。
     // prepareNonce は「画像を再生成する」タップ時の手動再実行トリガー。
     // backgroundOffset はドラッグ終了時にのみ確定するため、ドラッグ中に連続再生成が走ることはない。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewOpen, variant, bgDataUrl, showDistance, backgroundOffset, prepareNonce]);
+  }, [variant, bgDataUrl, showDistance, backgroundOffset, prepareNonce]);
 
   // 事前生成が失敗したときの再試行（エラーを消して nonce を進め、useEffect を再実行）。
   function retryPrepare() {
@@ -495,230 +480,201 @@ export function RecordShareButton({
   }
 
   return (
-    <>
-      <button
-        onClick={openPreview}
-        className="inline-flex items-center justify-center gap-2 bg-pink-600 hover:bg-pink-700 active:bg-pink-800 text-white font-bold py-2 px-4 rounded-xl transition-colors text-sm"
-      >
-        <Share2 size={16} aria-hidden="true" />
-        シェア
-      </button>
-
-      {previewOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="記録カードのプレビュー"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+    <section
+      aria-label="記録カードのプレビュー"
+      className="w-full max-w-xs mx-auto bg-white rounded-2xl shadow-sm border border-green-100 p-4"
+    >
+      {/* カード種類の選択 */}
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => setVariant("round")}
+          className={`py-2 rounded-xl text-xs font-semibold border-2 transition-colors ${
+            variant === "round"
+              ? "bg-green-600 border-green-600 text-white"
+              : "bg-white border-green-200 text-green-700"
+          }`}
         >
-          {/* 背景 */}
-          <div className="absolute inset-0 bg-black/50" onClick={closePreview} />
+          今日のラウンド
+        </button>
+        <button
+          type="button"
+          onClick={() => hasDriver && setVariant("distance")}
+          disabled={!hasDriver}
+          className={`py-2 rounded-xl text-xs font-semibold border-2 transition-colors ${
+            !hasDriver
+              ? "bg-gray-50 border-gray-200 text-gray-300 cursor-not-allowed"
+              : variant === "distance"
+                ? "bg-green-600 border-green-600 text-white"
+                : "bg-white border-green-200 text-green-700"
+          }`}
+        >
+          ドライバー飛距離
+        </button>
+      </div>
+      {!hasDriver && (
+        <p className="mt-1 text-[11px] text-gray-400 text-center">
+          このラウンドにはドライバー飛距離の記録がありません
+        </p>
+      )}
 
-          {/* パネル */}
-          <div className="relative z-10 w-full max-w-xs bg-white rounded-2xl shadow-xl p-4 max-h-[92vh] overflow-y-auto">
-            <button
-              onClick={closePreview}
-              aria-label="閉じる"
-              className="absolute top-2 right-2 text-gray-400 hover:text-gray-600 disabled:opacity-40 p-1"
-              disabled={busy}
-            >
-              <X size={20} />
-            </button>
-
-            {/* カード種類の選択 */}
-            <div className="mt-6 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setVariant("round")}
-                className={`py-2 rounded-xl text-xs font-semibold border-2 transition-colors ${
-                  variant === "round"
-                    ? "bg-green-600 border-green-600 text-white"
-                    : "bg-white border-green-200 text-green-700"
-                }`}
-              >
-                今日のラウンド
-              </button>
-              <button
-                type="button"
-                onClick={() => hasDriver && setVariant("distance")}
-                disabled={!hasDriver}
-                className={`py-2 rounded-xl text-xs font-semibold border-2 transition-colors ${
-                  !hasDriver
-                    ? "bg-gray-50 border-gray-200 text-gray-300 cursor-not-allowed"
-                    : variant === "distance"
-                      ? "bg-green-600 border-green-600 text-white"
-                      : "bg-white border-green-200 text-green-700"
-                }`}
-              >
-                ドライバー飛距離
-              </button>
-            </div>
-            {!hasDriver && (
-              <p className="mt-1 text-[11px] text-gray-400 text-center">
-                このラウンドにはドライバー飛距離の記録がありません
-              </p>
-            )}
-
-            {/* 飛距離表示のオン/オフ（round カードにドライバー記録がある場合のみ） */}
-            {variant === "round" && hasDriver && (
-              <div className="mt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowDistance((v) => !v)}
-                  className={`w-full py-2 rounded-xl text-xs font-semibold border-2 transition-colors ${
-                    showDistance
-                      ? "bg-green-600 border-green-600 text-white"
-                      : "bg-white border-green-200 text-green-700"
-                  }`}
-                >
-                  {showDistance ? "飛距離を隠す" : "飛距離を表示"}
-                </button>
-              </div>
-            )}
-
-            {/* カードプレビュー（実寸を transform で縮小表示）。写真設定時は枠内をドラッグして位置調整できる。 */}
-            <div className="flex justify-center mt-3 mb-3">
-              <div
-                ref={previewFrameRef}
-                onPointerDown={handleBgPointerDown}
-                onPointerMove={handleBgPointerMove}
-                onPointerUp={handleBgPointerUp}
-                onPointerCancel={handleBgPointerCancel}
-                onClickCapture={handlePreviewFrameClick}
-                style={{
-                  width: 1080 * PREVIEW_SCALE,
-                  height: 1350 * PREVIEW_SCALE,
-                  overflow: "hidden",
-                  borderRadius: 16,
-                  boxShadow: "0 8px 24px rgba(0,0,0,0.18)",
-                  flexShrink: 0,
-                  touchAction: bgDataUrl ? "none" : undefined,
-                  cursor: bgDataUrl ? "grab" : undefined,
-                }}
-              >
-                <div
-                  style={{
-                    width: 1080,
-                    height: 1350,
-                    transform: `scale(${PREVIEW_SCALE})`,
-                    transformOrigin: "top left",
-                  }}
-                >
-                  <RecordShareCard
-                    ref={cardRef}
-                    variant={variant}
-                    courseName={courseName}
-                    dateLabel={fmtDate(roundDate)}
-                    totalScore={totalScore}
-                    distanceYards={maxDriverYards}
-                    avgDriverYards={avgDriverYards}
-                    maxDriverHole={maxDriverHole}
-                    showDistance={showDistance}
-                    holes={holes}
-                    background={background}
-                    backgroundOffset={liveBackgroundOffset ?? backgroundOffset}
-                  />
-                </div>
-              </div>
-            </div>
-            {bgDataUrl && (
-              <p className="text-[11px] text-gray-400 text-center -mt-1 mb-3">
-                写真をドラッグして位置を調整できます
-              </p>
-            )}
-
-            {/* 背景写真の選択 */}
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={onPickBackground}
-            />
-            <div className="grid grid-cols-2 gap-2 mb-3">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={busy}
-                className="inline-flex items-center justify-center gap-1.5 bg-white border border-green-300 text-green-700 hover:bg-green-50 disabled:opacity-50 text-xs font-semibold py-2 rounded-xl transition-colors"
-              >
-                <ImagePlus size={15} aria-hidden="true" />
-                背景写真を選ぶ
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setBgDataUrl(null);
-                  resetBackgroundOffset();
-                }}
-                disabled={busy || !bgDataUrl}
-                className="inline-flex items-center justify-center gap-1.5 bg-white border border-gray-200 text-gray-500 hover:bg-gray-50 disabled:opacity-40 text-xs font-semibold py-2 rounded-xl transition-colors"
-              >
-                <RotateCcw size={15} aria-hidden="true" />
-                写真を外す
-              </button>
-            </div>
-
-            {/* 3アクション */}
-            <div className="space-y-2">
-              {/* 生成失敗（error あり・画像なし）のときは「再生成」に切り替え、固まらないようにする。 */}
-              {!preparedImage && error ? (
-                <button
-                  onClick={retryPrepare}
-                  disabled={busy}
-                  className="w-full inline-flex items-center justify-center gap-2 bg-pink-600 hover:bg-pink-700 active:bg-pink-800 disabled:opacity-50 text-white text-sm font-semibold py-2.5 rounded-xl transition-colors"
-                >
-                  <RotateCcw size={16} aria-hidden="true" />
-                  画像を再生成する
-                </button>
-              ) : (
-                <button
-                  onClick={handleShareAction}
-                  disabled={busy || !preparedImage}
-                  className="w-full inline-flex items-center justify-center gap-2 bg-pink-600 hover:bg-pink-700 active:bg-pink-800 disabled:opacity-50 text-white text-sm font-semibold py-2.5 rounded-xl transition-colors"
-                >
-                  <Share2 size={16} aria-hidden="true" />
-                  {preparedImage ? "シェアする" : "画像を準備中…"}
-                </button>
-              )}
-
-              <button
-                onClick={handleSaveImage}
-                disabled={busy || !preparedImage}
-                className="w-full inline-flex items-center justify-center gap-2 bg-white border border-green-300 text-green-700 hover:bg-green-50 disabled:opacity-50 text-sm font-semibold py-2.5 rounded-xl transition-colors"
-              >
-                <Download size={16} aria-hidden="true" />
-                画像を保存
-              </button>
-
-              <button
-                onClick={handleCopyCaption}
-                disabled={busy}
-                className="w-full inline-flex items-center justify-center gap-2 bg-green-50 border border-green-200 text-green-700 hover:bg-green-100 disabled:opacity-50 text-sm font-semibold py-2.5 rounded-xl transition-colors"
-              >
-                {copied ? (
-                  <>
-                    <Check size={16} aria-hidden="true" />
-                    コピーしました！
-                  </>
-                ) : (
-                  <>
-                    <Copy size={16} aria-hidden="true" />
-                    キャプションをコピー
-                  </>
-                )}
-              </button>
-            </div>
-
-            {!preparedImage && !error && (
-              <p className="text-xs text-center text-gray-500 mt-3">画像を準備中…</p>
-            )}
-            {error && (
-              <p className="text-xs text-red-600 mt-2 text-center">{error}</p>
-            )}
-          </div>
+      {/* 飛距離表示のオン/オフ（round カードにドライバー記録がある場合のみ） */}
+      {variant === "round" && hasDriver && (
+        <div className="mt-2">
+          <button
+            type="button"
+            onClick={() => setShowDistance((v) => !v)}
+            className={`w-full py-2 rounded-xl text-xs font-semibold border-2 transition-colors ${
+              showDistance
+                ? "bg-green-600 border-green-600 text-white"
+                : "bg-white border-green-200 text-green-700"
+            }`}
+          >
+            {showDistance ? "飛距離を隠す" : "飛距離を表示"}
+          </button>
         </div>
       )}
-    </>
+
+      {/* カードプレビュー（実寸を transform で縮小表示）。写真設定時は枠内をドラッグして位置調整できる。 */}
+      <div className="flex justify-center mt-3 mb-3">
+        <div
+          ref={previewFrameRef}
+          onPointerDown={handleBgPointerDown}
+          onPointerMove={handleBgPointerMove}
+          onPointerUp={handleBgPointerUp}
+          onPointerCancel={handleBgPointerCancel}
+          onClickCapture={handlePreviewFrameClick}
+          style={{
+            width: 1080 * PREVIEW_SCALE,
+            height: 1350 * PREVIEW_SCALE,
+            overflow: "hidden",
+            borderRadius: 16,
+            boxShadow: "0 8px 24px rgba(0,0,0,0.18)",
+            flexShrink: 0,
+            touchAction: bgDataUrl ? "none" : undefined,
+            cursor: bgDataUrl ? "grab" : undefined,
+          }}
+        >
+          <div
+            style={{
+              width: 1080,
+              height: 1350,
+              transform: `scale(${PREVIEW_SCALE})`,
+              transformOrigin: "top left",
+            }}
+          >
+            <RecordShareCard
+              ref={cardRef}
+              variant={variant}
+              courseName={courseName}
+              dateLabel={fmtDate(roundDate)}
+              totalScore={totalScore}
+              distanceYards={maxDriverYards}
+              avgDriverYards={avgDriverYards}
+              maxDriverHole={maxDriverHole}
+              showDistance={showDistance}
+              holes={holes}
+              background={background}
+              backgroundOffset={liveBackgroundOffset ?? backgroundOffset}
+            />
+          </div>
+        </div>
+      </div>
+      {bgDataUrl && (
+        <p className="text-[11px] text-gray-400 text-center -mt-1 mb-3">
+          写真をドラッグして位置を調整できます
+        </p>
+      )}
+
+      {/* 背景写真の選択 */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={onPickBackground}
+      />
+      <div className="grid grid-cols-2 gap-2 mb-3">
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={busy}
+          className="inline-flex items-center justify-center gap-1.5 bg-white border border-green-300 text-green-700 hover:bg-green-50 disabled:opacity-50 text-xs font-semibold py-2 rounded-xl transition-colors"
+        >
+          <ImagePlus size={15} aria-hidden="true" />
+          背景写真を選ぶ
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setBgDataUrl(null);
+            resetBackgroundOffset();
+          }}
+          disabled={busy || !bgDataUrl}
+          className="inline-flex items-center justify-center gap-1.5 bg-white border border-gray-200 text-gray-500 hover:bg-gray-50 disabled:opacity-40 text-xs font-semibold py-2 rounded-xl transition-colors"
+        >
+          <RotateCcw size={15} aria-hidden="true" />
+          写真を外す
+        </button>
+      </div>
+
+      {/* 3アクション */}
+      <div className="space-y-2">
+        {/* 生成失敗（error あり・画像なし）のときは「再生成」に切り替え、固まらないようにする。 */}
+        {!preparedImage && error ? (
+          <button
+            onClick={retryPrepare}
+            disabled={busy}
+            className="w-full inline-flex items-center justify-center gap-2 bg-pink-600 hover:bg-pink-700 active:bg-pink-800 disabled:opacity-50 text-white text-sm font-semibold py-2.5 rounded-xl transition-colors"
+          >
+            <RotateCcw size={16} aria-hidden="true" />
+            画像を再生成する
+          </button>
+        ) : (
+          <button
+            onClick={handleShareAction}
+            disabled={busy || !preparedImage}
+            className="w-full inline-flex items-center justify-center gap-2 bg-pink-600 hover:bg-pink-700 active:bg-pink-800 disabled:opacity-50 text-white text-sm font-semibold py-2.5 rounded-xl transition-colors"
+          >
+            <Share2 size={16} aria-hidden="true" />
+            {preparedImage ? "シェアする" : "画像を準備中…"}
+          </button>
+        )}
+
+        <button
+          onClick={handleSaveImage}
+          disabled={busy || !preparedImage}
+          className="w-full inline-flex items-center justify-center gap-2 bg-white border border-green-300 text-green-700 hover:bg-green-50 disabled:opacity-50 text-sm font-semibold py-2.5 rounded-xl transition-colors"
+        >
+          <Download size={16} aria-hidden="true" />
+          画像を保存
+        </button>
+
+        <button
+          onClick={handleCopyCaption}
+          disabled={busy}
+          className="w-full inline-flex items-center justify-center gap-2 bg-green-50 border border-green-200 text-green-700 hover:bg-green-100 disabled:opacity-50 text-sm font-semibold py-2.5 rounded-xl transition-colors"
+        >
+          {copied ? (
+            <>
+              <Check size={16} aria-hidden="true" />
+              コピーしました！
+            </>
+          ) : (
+            <>
+              <Copy size={16} aria-hidden="true" />
+              キャプションをコピー
+            </>
+          )}
+        </button>
+      </div>
+
+      {!preparedImage && !error && (
+        <p className="text-xs text-center text-gray-500 mt-3">画像を準備中…</p>
+      )}
+      {error && (
+        <p className="text-xs text-red-600 mt-2 text-center">{error}</p>
+      )}
+    </section>
   );
 }

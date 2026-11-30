@@ -12,6 +12,7 @@ import { isBetaMode } from "@/lib/betaMode";
 import { getScoreColor, getScoreSymbol } from "@/lib/scoreColor";
 import { putHole, putShot, putScoreUpdate, putShotUpdate, putRoundUpdate, putShotDistance, deleteShot as deletePendingShot, deleteShotUpdate as deletePendingShotUpdate } from "@/lib/offline/db";
 import { saveActiveRound, clearActiveRound, readActiveRound, type ActiveRoundSnapshot } from "@/lib/activeRound";
+import { hasPendingForRound } from "@/lib/offline/pending";
 import Link from "next/link";
 import { GpsIndicator } from "./GpsIndicator";
 import { CompactCompass } from "./CompactCompass";
@@ -1777,11 +1778,24 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
       diff = Math.round(((totalScore - courseRating) * 113 / slopeRating) * 10) / 10;
     }
     // 先回り：圏外なら通信せず端末バッファへ（handicap_differential を同期時に rounds へ）。
+    // 端末バッファへの書き込みは await する（結果画面の「スコアフォトを作る」が
+    // 未送信の有無を調べるため、書き込み完了前に判定させない）。
     if (isOffline()) {
-      void putRoundUpdate({ round_id: roundId, handicap_differential: diff });
+      await putRoundUpdate({ round_id: roundId, handicap_differential: diff });
     } else {
       const supabase = createClient();
-      await supabase.from("rounds").update({ handicap_differential: diff }).eq("id", roundId);
+      // 保存に失敗したら端末バッファへ回し、オンライン復帰時に再送する
+      // （失敗を握りつぶさず「未送信あり」として扱う）。
+      try {
+        const { error } = await supabase.from("rounds").update({ handicap_differential: diff }).eq("id", roundId);
+        if (error) {
+          console.error("[round-end-confirm] update failed:", error);
+          await putRoundUpdate({ round_id: roundId, handicap_differential: diff });
+        }
+      } catch (e) {
+        console.error("[round-end-confirm] update threw:", e);
+        await putRoundUpdate({ round_id: roundId, handicap_differential: diff });
+      }
     }
 
     stopGpsTracking();
@@ -1820,6 +1834,7 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
     return (
       <>
         <RoundComplete
+          roundId={roundId}
           holes={holes}
           totalScore={totalScore}
           totalPar={totalPar}
@@ -3674,9 +3689,10 @@ function BetaCompleteModal({ onClose }: { onClose: () => void }) {
 // ── Round complete ──────────────────────────────────────────────────
 
 function RoundComplete({
-  holes, totalScore, totalPar, mode, handicapDiff,
+  roundId, holes, totalScore, totalPar, mode, handicapDiff,
   pastView = false, onUpdateHole, avgDriverYards = null, maxDriverYards = null,
 }: {
+  roundId: string;
   holes: Hole[];
   totalScore: number;
   totalPar: number;
@@ -3722,6 +3738,43 @@ function RoundComplete({
   const girRate = girEligible.length > 0
     ? Math.round((girHit / girEligible.length) * 100)
     : null;
+
+  // ── スコアフォト（/round/[id]/share）への導線 ────────────────────────
+  // スコアフォト画面は DB から読み直して画像を作るため、このラウンドの記録が
+  // 端末に未送信のまま残っている間はボタンを出さない（送信完了後にだけ表示）。
+  // 未送信がある間は5秒ごと＋オンライン復帰時に再確認する（送信自体は OfflineSync が行う）。
+  const router = useRouter();
+  const [photoReady, setPhotoReady] = useState<"checking" | "pending" | "ready">("checking");
+  const shotIdsKey = holes.flatMap((h) => h.shots.map((s) => s.id)).join(",");
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const shotIds = shotIdsKey ? shotIdsKey.split(",") : [];
+    async function check() {
+      const pending = await hasPendingForRound(roundId, shotIds);
+      if (cancelled) return;
+      setPhotoReady(pending ? "pending" : "ready");
+      if (pending) timer = window.setTimeout(check, 5000);
+    }
+    const onOnline = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      void check();
+    };
+    void check();
+    window.addEventListener("online", onOnline);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [roundId, shotIdsKey]);
+
+  function openScorePhoto() {
+    // 今の画面を「過去ラウンド表示」に置き換えてから移動する。スコアフォト画面から
+    // 端末の戻る操作で帰っても、終了確認画面やプレー画面ではなく結果画面が出るようにするため。
+    window.history.replaceState(window.history.state, "", `/round/${roundId}?view=past`);
+    router.push(`/round/${roundId}/share`);
+  }
 
   const isEditable = pastView && mode === "score" && !!onUpdateHole;
   // FW編集だけは mode を問わない（shotモードのラウンドも過去表示から直せるように）。
@@ -4015,6 +4068,22 @@ function RoundComplete({
           ))}
         </div>
       </div>
+
+      {/* スコアフォト導線：このラウンドの記録がDBへ送信済みのときだけ押せる。 */}
+      {photoReady === "ready" ? (
+        <button
+          type="button"
+          onClick={openScorePhoto}
+          className="w-full py-3 rounded-xl bg-pink-600 hover:bg-pink-700 active:bg-pink-800
+                     text-white text-sm font-bold transition-colors"
+        >
+          📸 スコアフォトを作る
+        </button>
+      ) : photoReady === "pending" ? (
+        <p className="text-xs text-center text-gray-500">
+          📡 未送信の記録があります。送信が終わると「スコアフォトを作る」が表示されます
+        </p>
+      ) : null}
 
       {fairwaySheetHole && (
         <FairwayEditSheet

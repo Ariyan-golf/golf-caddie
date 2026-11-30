@@ -2,8 +2,8 @@ import { createClient } from "@/lib/supabase/server";
 import { HoleRecorder } from "@/components/HoleRecorder";
 import { BackButton } from "@/components/BackButton";
 import { RoundCourseEditor } from "@/components/RoundCourseEditor";
-import { RecordShareButton } from "@/components/RecordShareButton";
 import { RoundNotFoundRedirect } from "@/components/RoundNotFoundRedirect";
+import { computeRoundDriverStats } from "@/lib/roundDriverStats";
 
 interface Props {
   params: Promise<{ id: string }>;
@@ -114,35 +114,8 @@ export default async function RoundDetailPage({ params, searchParams }: Props) {
     return { ...h, shots: (row.shots ?? []).filter((s) => s.deleted_at == null) };
   });
 
-  // このラウンドのドライバー(1W)飛距離サマリ（最長・平均）。
-  // 既取得の holes→shots から算出し、追加クエリは行わない。記録が無ければ null。
-  // 条件は club='1w'・distance_yards 非null・deleted_at IS NULL（論理削除済みは除外）。
-  let maxDriverYards: number | null = null;
-  let maxDriverHole: number | null = null;
-  let driverSumYards = 0;
-  let driverCount = 0;
-  for (const h of holesAlive) {
-    const holeNumber = (h as { hole_number?: number | null }).hole_number ?? null;
-    const shots = (h as { shots?: { club?: string | null; distance_yards?: number | null; deleted_at?: string | null }[] }).shots ?? [];
-    for (const s of shots) {
-      if (s.club === "1w" && s.distance_yards != null && s.deleted_at == null) {
-        if (maxDriverYards == null || s.distance_yards > maxDriverYards) {
-          maxDriverYards = s.distance_yards;
-          maxDriverHole = holeNumber;
-        }
-        driverSumYards += s.distance_yards;
-        driverCount += 1;
-      }
-    }
-  }
-  const avgDriverYards: number | null =
-    driverCount > 0 ? Math.round(driverSumYards / driverCount) : null;
-
-  // スコアカード型シェア用に、ホール別の par / スコアを整形して渡す（追加クエリなし）。
-  const shareHoles = (holes ?? []).map((h) => {
-    const row = h as { hole_number: number; par: number; score: number | null; putts: number | null };
-    return { holeNumber: row.hole_number, par: row.par, score: row.score ?? null, putts: row.putts ?? null };
-  });
+  // このラウンドのドライバー(1W)飛距離サマリ（最長・平均）。結果カードの表示用。
+  const { maxDriverYards, avgDriverYards } = computeRoundDriverStats(holesAlive);
 
   // Pre-fetch existing green centers for this course + green_type so the
   // round-UI can immediately reflect "registered" state on each hole tab.
@@ -166,7 +139,8 @@ export default async function RoundDetailPage({ params, searchParams }: Props) {
       <div className="pt-2 flex items-start gap-3">
         <BackButton />
         <div className="flex-1 min-w-0">
-          <h1 className="text-xl font-bold text-green-800 truncate">{round.course_name}</h1>
+          {/* コース名は省略せず折り返して全文表示する（旧シェアボタンは結果カード下へ移設）。 */}
+          <h1 className="text-xl font-bold text-green-800 break-words">{round.course_name}</h1>
           <RoundCourseEditor
             roundId={round.id}
             initialGolfCourseId={round.golf_course_id ?? null}
@@ -178,17 +152,6 @@ export default async function RoundDetailPage({ params, searchParams }: Props) {
           <p className="text-sm text-green-500">
             {new Date(round.date).toLocaleDateString("ja-JP")}
           </p>
-        </div>
-        <div className="flex-shrink-0 pt-0.5">
-          <RecordShareButton
-            courseName={round.course_name ?? ""}
-            roundDate={round.date}
-            totalScore={round.total_score ?? null}
-            maxDriverYards={maxDriverYards}
-            avgDriverYards={avgDriverYards}
-            maxDriverHole={maxDriverHole}
-            holes={shareHoles}
-          />
         </div>
       </div>
 
