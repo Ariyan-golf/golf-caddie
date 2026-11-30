@@ -13,6 +13,7 @@ import { getScoreColor, getScoreSymbol } from "@/lib/scoreColor";
 import { putHole, putShot, putScoreUpdate, putShotUpdate, putRoundUpdate, putShotDistance, deleteShot as deletePendingShot, deleteShotUpdate as deletePendingShotUpdate } from "@/lib/offline/db";
 import { saveActiveRound, clearActiveRound, readActiveRound, type ActiveRoundSnapshot } from "@/lib/activeRound";
 import { hasPendingForRound } from "@/lib/offline/pending";
+import { analyzeRound } from "@/lib/roundAnalysis";
 import Link from "next/link";
 import { GpsIndicator } from "./GpsIndicator";
 import { CompactCompass } from "./CompactCompass";
@@ -3739,6 +3740,9 @@ function RoundComplete({
     ? Math.round((girHit / girEligible.length) * 100)
     : null;
 
+  // ラウンド分析（📊）。データ不足なら null で欄ごと非表示。
+  const analysis = analyzeRound(holes);
+
   // ── スコアフォト（/round/[id]/share）への導線 ────────────────────────
   // スコアフォト画面は DB から読み直して画像を作るため、このラウンドの記録が
   // 端末に未送信のまま残っている間はボタンを出さない（送信完了後にだけ表示）。
@@ -4068,6 +4072,18 @@ function RoundComplete({
           ))}
         </div>
       </div>
+
+      {/* ラウンド分析：FWキープ・パーオン・3パットから問題点を1つ選び定型文で助言。
+          判定に必要なデータが足りないとき（analysis が null）は表示しない。 */}
+      {analysis && (
+        <div className="card space-y-1">
+          <h3 className="text-sm font-bold text-green-800">📊 ラウンド分析</h3>
+          {analysis.basis && (
+            <p className="text-xs text-green-600">{analysis.basis}</p>
+          )}
+          <p className="text-sm text-gray-800 leading-relaxed">{analysis.advice}</p>
+        </div>
+      )}
 
       {/* スコアフォト導線：このラウンドの記録がDBへ送信済みのときだけ押せる。 */}
       {photoReady === "ready" ? (
