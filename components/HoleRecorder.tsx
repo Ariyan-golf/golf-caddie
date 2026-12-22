@@ -7,7 +7,7 @@ import { ShotRecorder } from "./ShotRecorder";
 import type { Club, FairwayResult } from "@/types";
 import { CLUBS, CLUB_LABELS } from "@/types";
 import { calculateDistance, metersToYards } from "@/lib/distance";
-import { stopGpsTracking, getBestShotPosition, startShotWatch, stopShotWatch, awaitHighAccuracyFix, getShotWatchTimeoutMs, type GpsPoint } from "@/lib/gps";
+import { stopGpsTracking, getBestShotPosition, startShotWatch, stopShotWatch, awaitHighAccuracyFix, getShotWatchTimeoutMs, GOOD_ACCURACY_M, DEFAULT_ACCURACY_TIMEOUT_MS, type GpsPoint } from "@/lib/gps";
 import { isBetaMode } from "@/lib/betaMode";
 import { getScoreColor, getScoreSymbol } from "@/lib/scoreColor";
 import { putHole, putShot, putScoreUpdate, putShotUpdate, putRoundUpdate, putShotDistance, deleteShot as deletePendingShot, deleteShotUpdate as deletePendingShotUpdate } from "@/lib/offline/db";
@@ -329,10 +329,25 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
     holeNumberRef.current = currentHoleNumber;
   }, [currentHoleNumber]);
 
-  // 「打つ前」押下後2秒間はGPS精度安定化のために startPosition を確定させない
-  // GPS精度±14mの状態で startPosition を記録すると、その後の位置取得との
-  // 直線距離計算で 8〜14m の誤差が初期値として出てしまうため
-  // 2秒待機して GPS が安定した位置を起点とすることで、正確な飛距離を測定する
+  // 自分のショットの始点集め（「打つ前」押下から裏で最大10秒）。プレーを待たせない
+  // ため画面はすぐ計測中にし、位置はここに集める。null＝集めていない（確定済みを含む）。
+  const startCaptureRef = useRef<StartCapture | null>(null);
+  // 確定した始点が「不確か」か。プレー中は何も出さず、「打った後」の保存前にだけ確認する。
+  const startUncertainRef = useRef(false);
+  // 「打つ前」を押した時刻。直後の「打った後」（押し間違い）を無視するために使う。
+  // 復元や「計測を続ける」で再開した計測は対象外なので null。
+  const startPressedAtRef = useRef<number | null>(null);
+
+  // 「打った後」のホールごとの通し番号。終点待ちの間にキャンセルされたら番号を進め、
+  // 待ち終わった側が「自分はもう無効」と分かるようにする（＝保存しない）。
+  const endTokensRef = useRef<Record<number, number>>({});
+  // 終点待ち〜保存が済むまでのホール番号（この間はライブ計測を張り直さない）。
+  const endingHoleRef = useRef<number | null>(null);
+  // 保存前の確認（始点が不確か・距離が極端）。回答は resolve で handleShotEnd に返す。
+  const [saveCheck, setSaveCheck] = useState<SaveCheck | null>(null);
+
+  // 同伴者の計測のみ：「打つ前」押下後2秒間はGPS精度安定化のために startPosition を
+  // 確定させず、2秒後の最新位置を起点にする（自分のショットは上の startCaptureRef）。
   const shotStartGraceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestShotPositionRef  = useRef<GpsPoint | null>(null);
   const startPositionRef       = useRef<{ lat: number; lng: number } | null>(null);
@@ -468,6 +483,7 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
   // Component unmount 時に watch と2秒待機タイマーが漏れないよう保険を掛ける。
   useEffect(() => {
     return () => {
+      finishStartCapture();
       clearShotStartGraceTimer();
       stopShotWatch();
       if (cancelUndoTimerRef.current) clearTimeout(cancelUndoTimerRef.current);
@@ -496,17 +512,22 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
   // 「打つ前」を押してからボール地点まで歩く1〜3分間はスマホがポケットの中＝
   // 画面OFFだが、そこで高精度 watchPosition が回り続けるのが18ホール完走時の
   // 最大の電池消費源だった（40〜50球で累計40〜150分の連続高精度測位）。
-  // 精度への影響はない：保存される飛距離は「dmStart（2秒待機で確定済みの state）」と
-  // 「『打った後』の awaitHighAccuracyFix（accuracy ≤5m まで待つ独立 watch）」
+  // 精度への影響はない：保存される飛距離は「確定済みの始点」と
+  // 「『打った後』の awaitFixMeasuredAfter（accuracy ≤5m まで待つ独立 watch）」
   // だけで決まり、途中の watch はライブ距離表示専用だから。dmStart / startPositionRef
   // は state と ref に残るので watch を止めても失われない。
-  // ただし「打つ前」直後の2秒待機中だけは止めない：始点がまだ確定しておらず、
-  // ここで watch を落とすと起点を取り逃す。
+  // 自分のショットの始点を集めている間に画面が消えたら、そこまでの位置で打ち切る
+  // （再開後の位置は、もう打った場所ではないため使わない）。
+  // 同伴者の計測の2秒待機中だけは止めない（始点がまだ確定していないため）。
   // stopShotWatch は15分タイマーも畳むが、復帰時の beginShotWatch が張り直す
   // （＝従来から visible のたびにタイマーは再スタートしていたので挙動は変わらない）。
   useEffect(() => {
     if (typeof document === "undefined") return;
     const onVisibilityChange = () => {
+      // hidden が届かなかった場合に備え、visible 側でも同じく打ち切る。
+      finishStartCapture();
+      // 終点待ち・保存前の確認中は、ライブ計測を張り直す必要がない。
+      if (endingHoleRef.current === holeNumberRef.current) return;
       if (document.visibilityState === "hidden") {
         if (shotModeRef.current !== "recording") return;
         if (shotStartGraceTimerRef.current !== null) return; // 始点確定待ちは触らない
@@ -531,10 +552,16 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 2秒待機タイマーと関連 ref をまとめて掃除するヘルパー。
+  // 始点集め・2秒待機タイマーと関連 ref をまとめて掃除するヘルパー。
   // handleCancelShot / selectHole / unmount / 15分タイムアウト等から呼ぶ。
   // 計測の後始末なので、15分期限タイマーもここで畳む（地点の端末保存は消さない）。
   function clearShotStartGraceTimer() {
+    if (startCaptureRef.current) {
+      clearTimeout(startCaptureRef.current.timer);
+      startCaptureRef.current = null;
+    }
+    startUncertainRef.current = false;
+    startPressedAtRef.current = null;
     if (shotStartGraceTimerRef.current) {
       clearTimeout(shotStartGraceTimerRef.current);
       shotStartGraceTimerRef.current = null;
@@ -1114,7 +1141,8 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
   function selectHole(n: number) {
     // Collapse the recording panel. 計測中にホールを切り替えても（誤タップ対策で）
     // 地点の端末保存は消さず、watch / 2秒待機タイマーだけ止める。戻ってきたら下の
-    // restoreInflight で計測を再開する。2秒待機中（始点未確定）の計測は保存前なので破棄。
+    // restoreInflight で計測を再開する。始点を集めている途中なら、そこまでの位置で確定する。
+    finishStartCapture();
     clearShotStartGraceTimer();
     stopShotWatch();
     discardCancelUndo();
@@ -1161,15 +1189,18 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
   }
 
   function handleCancelShot() {
+    // 始点を集めている途中なら、「元に戻す」で再開できるようそこまでの位置で確定しておく。
+    finishStartCapture();
     // ペア未完了でキャンセルされたケースに備え watch / 2秒待機タイマーを必ず停止。
     clearShotStartGraceTimer();
     stopShotWatch();
     // 自分の計測で地点を登録済みなら、端末保存からは外しつつ約10秒だけ手元に残し、
     // 「元に戻す」で再開できるようにする（誤タップ対策）。同伴者の計測は保存しないので対象外。
-    // 「打った後」の終点待ち中（dmLoading==="end"）は保存がそのまま進むため、戻すと
-    // 同じ地点で二重に記録できてしまう。この間のキャンセルでは「元に戻す」を出さない。
+    // 「打った後」の終点待ち中（dmLoading==="end"）のキャンセルは、番号を進めて保存も
+    // 取りやめる。この間のキャンセルでは従来どおり「元に戻す」を出さない。
     if (!guestMeasuring) {
       const holeNumber = holeNumberRef.current;
+      invalidateShotEnd(holeNumber);
       const entry = getHoleInflight(roundId, holeNumber);
       clearHoleInflight(roundId, holeNumber);
       if (entry && dmLoading !== "end") holdCancelUndo(holeNumber, entry);
@@ -1181,6 +1212,14 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
     setShotMode("idle");
     setDmLoading("idle");
     setGuestMeasuring(false);
+  }
+
+  // そのホールで進行中の「打った後」を無効にし、新しい番号を返す。
+  function invalidateShotEnd(holeNumber: number): number {
+    const next = (endTokensRef.current[holeNumber] ?? 0) + 1;
+    endTokensRef.current[holeNumber] = next;
+    if (endingHoleRef.current === holeNumber) endingHoleRef.current = null;
+    return next;
   }
 
   // ── キャンセルの取り消し（約10秒）──────────────────────────────────
@@ -1219,12 +1258,23 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
   function restoreInflight(holeNumber: number): boolean {
     const inflight = getHoleInflight(roundId, holeNumber);
     if (!inflight) return false;
+    resumeMeasure(inflight.start, inflight.startedAt, inflight.uncertain === true);
+    return true;
+  }
 
-    // 復元後は2秒猶予は不要なので startReadyRef を立てる。
-    startPositionRef.current = inflight.start;
+  // 登録済みの始点で計測中の画面に戻す（復元と、保存前の確認の「計測を続ける」で共通）。
+  function resumeMeasure(
+    start: { lat: number; lng: number },
+    startedAt: number,
+    uncertain: boolean,
+  ) {
+    // 始点は確定済みなので startReadyRef を立てる。
+    startPositionRef.current = start;
     startReadyRef.current = true;
+    startUncertainRef.current = uncertain;
+    startPressedAtRef.current = null;
     latestShotPositionRef.current = null;
-    setDmStart(inflight.start);
+    setDmStart(start);
     setDmEnd(null);
     setDmDistance({ yards: 0, meters: 0 });
     setShotNextAction("after");
@@ -1232,10 +1282,9 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
     setDmLoading("idle");
 
     // 15分は最初に地点を登録した時刻から数える（復元のたびに数え直さない）。
-    armInflightDeadline(inflight.startedAt);
+    armInflightDeadline(startedAt);
     // 計測を続けられるよう GPS監視を張り直す（二重 watch は startShotWatch 内の再入ガードが防ぐ）。
     beginShotWatch();
-    return true;
   }
 
   // 15分経過 → 押し忘れと判定して計測を破棄し、そのホールの保存地点も消す。
@@ -1264,7 +1313,9 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
       onUpdate: (p) => {
         latestShotPositionRef.current = p;
         if (!startReadyRef.current) {
-          // 2秒待機中：内部で位置を受け取るだけで距離計算には使わない
+          // 始点の確定前：始点の候補として見るだけで距離計算には使わない
+          // （同伴者の計測は startCaptureRef が無く、2秒後の最新位置を使うので何もしない）
+          handleStartFix(p);
           return;
         }
         const start = startPositionRef.current;
@@ -1280,8 +1331,7 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
       },
       onTimeout: () => {
         // 地点を登録済み（期限タイマーあり）なら、期限は登録時刻起点のタイマーに任せる。
-        // watch タイマーは「打つ前」押下（登録の2秒前）や再開のたびに15分から数え直すため。
-        // watch はここで既に止まっているが、期限までの残りは最大でも2秒程度。
+        // watch タイマーは再開のたびに15分から数え直すため。
         if (inflightDeadlineTimerRef.current !== null) return;
         // 期限タイマーが無い計測（同伴者の計測）は従来どおり15分で破棄。
         expireShotMeasure();
@@ -1289,20 +1339,100 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
     });
   }
 
+  // ── 自分のショットの始点集め（裏で最大10秒）──────────────────────────
+  function handleStartFix(p: GpsPoint) {
+    const capture = startCaptureRef.current;
+    if (!capture) return;
+    // 集める時間を過ぎて届いた＝途中で画面が止まっていた。再開後の位置は使わない。
+    if (Date.now() > capture.pressedAt + START_CAPTURE_MS) {
+      finishStartCapture();
+      return;
+    }
+    if (!addStartFix(capture, p)) return;
+    // 誤差が十分小さければ、10秒待たずに確定する。
+    if (capture.best && capture.best.accuracy <= GOOD_ACCURACY_M) {
+      finishStartCapture();
+      return;
+    }
+    // 確定前にページが破棄されても復元できるよう、途中の位置も端末に残す。
+    const provisional = resolveStart(capture);
+    if (provisional) saveStart(capture, provisional.start, provisional.uncertain);
+  }
+
+  function saveStart(
+    capture: StartCapture,
+    start: { lat: number; lng: number },
+    uncertain: boolean,
+  ) {
+    saveHoleInflight(roundId, capture.holeNumber, {
+      holeId: capture.holeId,
+      start,
+      startedAt: capture.pressedAt,
+      uncertain,
+    });
+  }
+
+  // 始点集めを終えて始点を確定する（集めていなければ何もしない）。位置が1つも
+  // 無ければ始点なしのまま計測中を続け、「打った後」で知らせる（プレー中は何も表示しない）。
+  function finishStartCapture() {
+    const capture = startCaptureRef.current;
+    if (!capture) return;
+    clearTimeout(capture.timer);
+    startCaptureRef.current = null;
+    const result = resolveStart(capture);
+    if (!result) {
+      // 始点が無ければライブ距離も出せないので、位置の監視を止めて電池を節約する。
+      stopShotWatch();
+      return;
+    }
+    startPositionRef.current = result.start;
+    startReadyRef.current = true;
+    startUncertainRef.current = result.uncertain;
+    setDmStart(result.start);
+    // A: 始点確定 → ラウンド・ホールごとに端末へ保存。ページ破棄→再読込や
+    // 誤ったホール切替で揮発する始点を、同じホールに戻ったとき復元して計測を再開する。
+    saveStart(capture, result.start, result.uncertain);
+  }
+
+  // 計測をやめて通常の画面（⛳ 飛距離を測る）に戻す。
+  function resetShotPanel() {
+    clearShotStartGraceTimer();
+    stopShotWatch();
+    setDmStart(null);
+    setDmEnd(null);
+    setDmDistance(null);
+    setShotNextAction("before");
+    setShotMode("idle");
+  }
+
   async function handleShotStart() {
-    // 「打つ前」押下後2秒間はGPS精度安定化のために startPosition を確定させない
-    // GPS精度±14mの状態で startPosition を記録すると、その後の位置取得との
-    // 直線距離計算で 8〜14m の誤差が初期値として出てしまうため
-    // 2秒待機して GPS が安定した位置を起点とすることで、正確な飛距離を測定する
+    if (!guestMeasuring && !currentHole) return;
     clearShotStartGraceTimer();
     clearHoleInflight(roundId, holeNumberRef.current);
     // 新しく「打つ前」を押したら、キャンセルした地点の「元に戻す」は完全に消す。
     discardCancelUndo();
-    setDmLoading("start");
+    // 自分のショットは待たせず、すぐ計測中の表示にする（位置は裏で集める）。
+    setDmLoading(guestMeasuring ? "start" : "idle");
     setDmStart(null);
     setDmEnd(null);
     setDmDistance({ yards: 0, meters: 0 });
     setShotNextAction("after");
+
+    if (!guestMeasuring && currentHole) {
+      const pressedAt = Date.now();
+      startCaptureRef.current = {
+        pressedAt,
+        holeNumber: currentHole.hole_number,
+        holeId: currentHole.id,
+        first: null,
+        best: null,
+        stale: null,
+        timer: setTimeout(() => finishStartCapture(), START_CAPTURE_MS),
+      };
+      startPressedAtRef.current = pressedAt;
+      // 15分期限は「打つ前」を押した時刻から数える。
+      armInflightDeadline(pressedAt);
+    }
 
     // pair-scoped watchPosition を即時起動。OS から fresh fix が届くたびに
     // latestShotPositionRef を更新し、startReadyRef が立っていれば
@@ -1311,6 +1441,7 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
 
     if (!watchStarted) {
       // watch 起動失敗（geolocation 利用不可など）→ 計測中断
+      clearShotStartGraceTimer();
       setDmDistance(null);
       setShotNextAction("before");
       setShotMode("idle");
@@ -1319,6 +1450,9 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
       setShotTimeoutToast("GPSの取得に失敗しました");
       return;
     }
+
+    // 以下は同伴者の計測のみ（自分のショットの始点は handleStartFix が裏で集める）。
+    if (!guestMeasuring) return;
 
     // 2秒後に最新の watch 位置を startPosition として確定して計測開始
     shotStartGraceTimerRef.current = setTimeout(() => {
@@ -1340,25 +1474,15 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
       startReadyRef.current = true;
       setDmStart(start);
       setDmLoading("idle");
-      // A: 始点確定 → ラウンド・ホールごとに端末へ保存。ページ破棄→再読込や
-      // 誤ったホール切替で揮発する始点を、同じホールに戻ったとき復元して計測を再開する。
-      // 同伴者の計測中は保存しない：復元後は「同伴者の計測中」という文脈が
+      // 同伴者の計測中は端末に保存しない：復元後は「同伴者の計測中」という文脈が
       // 失われ、続きの「打った後」が自分のショットとして保存されてしまうため。
       // （同伴者の計測は保存が目的ではないので、途中で消えても実害はない）
-      if (currentHole && !guestMeasuring) {
-        const startedAt = Date.now();
-        saveHoleInflight(roundId, currentHole.hole_number, {
-          holeId: currentHole.id,
-          start,
-          startedAt,
-        });
-        // 15分期限は、この登録時刻から数える。
-        armInflightDeadline(startedAt);
-      }
     }, 2000);
   }
 
   async function handleShotEnd() {
+    // 自分のショット：「打つ前」の直後に続けて押された分は無視して、計測を続ける。
+    if (!guestMeasuring && isEndTooSoon(startPressedAtRef.current, Date.now())) return;
     // 2秒待機中に呼ばれたケース（UI上はボタン無効化されているが念のため）：
     // startPosition 未確定なのでペアは無効として扱う。
     if (shotStartGraceTimerRef.current !== null) {
@@ -1374,11 +1498,29 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
       setShotTimeoutToast("計測時間が短すぎます。もう一度「打つ前」を押してください");
       return;
     }
-    if (!dmStart) return;
-    const start = dmStart;
+    // 自分のショットで始点を集めている途中なら、そこまでの位置で確定する。
+    // （確定直後は state がまだ古いので、始点は ref から読む）
+    finishStartCapture();
+    const start = guestMeasuring ? dmStart : startPositionRef.current;
+    if (!start) {
+      if (guestMeasuring) return;
+      // 始点が1つも取れなかった → 保存せずに知らせる。
+      clearHoleInflight(roundId, holeNumberRef.current);
+      resetShotPanel();
+      setShotError("開始地点を記録できませんでした");
+      return;
+    }
+    const uncertain = !guestMeasuring && startUncertainRef.current;
     // 終点の確定を待つ間（最大10秒）にホールを切り替えられても、この計測の
     // 後始末は計測したホールに対して行う。
     const holeNumber = holeNumberRef.current;
+    const pressedAt = Date.now();
+    // 「計測を続ける」で15分期限を引き継ぐため、期限を畳む前に登録時刻を控える。
+    const startedAt = inflightStartedAtRef.current;
+    const token = guestMeasuring ? null : invalidateShotEnd(holeNumber);
+    if (token !== null) endingHoleRef.current = holeNumber;
+    // 待っている間に、このホールでキャンセルされたか。同伴者の計測は対象外（従来どおり）。
+    const isCancelled = () => token !== null && endTokensRef.current[holeNumber] !== token;
     setDmLoading("end");
     try {
       // ライブ計測終了 → watch を停止して電池を節約。終点待ちの間に15分期限で
@@ -1387,7 +1529,12 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
       clearInflightDeadline();
       // 仕様書 v1.3 章6: 飛距離測定の終点は accuracy ≤ 5m を確定条件にする。
       // 10秒待っても達しなければショットペアを破棄して再計測を促す。
-      const fix = await awaitHighAccuracyFix();
+      // 自分のショットは、さらに「打った後」を押した後に測られた位置だけを使う。
+      const fix = guestMeasuring
+        ? await awaitHighAccuracyFix()
+        : await awaitFixMeasuredAfter(pressedAt);
+      // キャンセル済みなら保存しない。画面の後始末はキャンセル側で済んでいる。
+      if (isCancelled()) return;
       if (!fix) {
         // ペア破棄 → 保存済み始点も消す（復帰で陳腐な計測を復元しないため）。
         clearHoleInflight(roundId, holeNumber);
@@ -1422,9 +1569,47 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
       // 「このショットを記録する」ボタンは廃止した（距離が出た時点で作業完了と
       // 錯覚して押し忘れる事故が実機ラウンドで発生したため）。やり直したい場合は
       // 保存後に出る「直前の記録を取り消す」から論理削除できる。
+      //
+      // 例外として、始点が不確かなとき（全番手）と、自動で1Wになる第1打が短すぎる・
+      // 長すぎるときだけ、保存の直前に確認する。両方に当たっても確認は1回で済ませる。
+      const shotNumber = (currentHole?.shots.length ?? 0) + 1;
+      const isAutoDriver =
+        !!currentHole && shouldAutoSetDriver(shotNumber, currentHole, courseHoles);
+      const range: SaveCheck["range"] =
+        !isAutoDriver ? null
+        : dist.yards < DRIVER_CHECK_MIN_YARDS ? "short"
+        : dist.yards > DRIVER_CHECK_MAX_YARDS ? "long"
+        : null;
+      if (uncertain || range) {
+        const answer = await new Promise<SaveCheckAnswer>((resolve) => {
+          setSaveCheck({
+            uncertain, range, holeNumber, shotNumber,
+            yards: dist.yards, meters: dist.meters, resolve,
+          });
+        });
+        setSaveCheck(null);
+        if (answer === "continue") {
+          // 別ホールへ切り替え済みなら触らない（始点は端末に残り、戻ると復元される）。
+          if (holeNumberRef.current !== holeNumber) return;
+          if (startedAt === null || isInflightExpired(startedAt)) expireShotMeasure();
+          else resumeMeasure(start, startedAt, uncertain);
+          return;
+        }
+        if (answer === "discard") {
+          clearHoleInflight(roundId, holeNumber);
+          if (holeNumberRef.current === holeNumber) resetShotPanel();
+          return;
+        }
+      }
       await saveShot(start, end, dist);
     } finally {
-      setDmLoading("idle");
+      if (token === null) {
+        setDmLoading("idle");
+      } else if (!isCancelled()) {
+        if (endingHoleRef.current === holeNumber) endingHoleRef.current = null;
+        // 別ホールへ切り替え済みなら、そちらで始めた計測の表示は触らない。
+        if (holeNumberRef.current === holeNumber) setDmLoading("idle");
+      }
     }
   }
 
@@ -1978,7 +2163,7 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
         <ActiveShotPanel
           hasCurrentHole={!!currentHole}
           creating={creating}
-          dmStart={dmStart}
+          started={guestMeasuring ? !!dmStart : shotNextAction === "after"}
           dmEnd={dmEnd}
           dmDistance={dmDistance}
           dmLoading={dmLoading}
@@ -2024,6 +2209,8 @@ export function HoleRecorder({ roundId, initialHoles, startHole = 1, mode = "sho
           休眠状態で残置（到達不能だが将来の管理者UI再導入用に温存）。 */}
 
       {/* Modals */}
+      {saveCheck && <SaveCheckDialog check={saveCheck} />}
+
       {confirmEarlyEnd && (
         <FinalConfirmModal
           holes={holes}
@@ -3283,6 +3470,169 @@ function ScoreEntryCard({
 
 // ── Wind compass ──────────────────────────────────────────────────────
 
+// ── 始点・終点の位置の選び方 ──────────────────────────────────────────
+
+// 「打つ前」を押してから裏で始点を集める最大時間。これを過ぎて届いた位置は使わない。
+const START_CAPTURE_MS = 10 * 1000;
+// 採用した位置の誤差がこれを超えていたら、始点を不確かとする。
+const START_UNCERTAIN_M = 20;
+// 「打つ前」からこの時間以内の「打った後」は押し間違いとみなして無視する。
+const END_IGNORE_MS = 3 * 1000;
+// 押した直後の位置からこれ以上離れたら、歩き始めた後の位置とみなす（直後の位置の誤差が
+// これより大きければ、その誤差の範囲までは同じ場所とみなす）。
+const START_NEAR_M = 5;
+// 端末の時計と位置情報の時刻のわずかなずれを許す幅。
+const FIX_CLOCK_TOLERANCE_MS = 1000;
+
+type StartCapture = {
+  pressedAt: number; // 「打つ前」を押した時刻（Date.now()）
+  holeNumber: number;
+  holeId: string;
+  first: GpsPoint | null; // 押した後に測られた最初の位置（＝押した直後の位置）
+  best: GpsPoint | null; // 押した直後の位置の近くで、最も誤差の小さい位置
+  stale: GpsPoint | null; // 押す前に測られた位置（新しい位置が無いときの控え）
+  timer: ReturnType<typeof setTimeout>;
+};
+
+// ボタンを押した時刻より後に測られた位置か。
+function isMeasuredAfter(p: GpsPoint, pressedAt: number): boolean {
+  return p.timestamp >= pressedAt - FIX_CLOCK_TOLERANCE_MS;
+}
+
+// 「打つ前」の直後に押された「打った後」か。再開した計測（startPressedAt が null）は対象外。
+function isEndTooSoon(startPressedAt: number | null, now: number): boolean {
+  return startPressedAt !== null && now - startPressedAt <= END_IGNORE_MS;
+}
+
+function isNearStart(base: GpsPoint, p: GpsPoint): boolean {
+  const distM = calculateDistance(
+    { latitude: base.lat, longitude: base.lng },
+    { latitude: p.lat, longitude: p.lng },
+  );
+  return distM <= Math.max(START_NEAR_M, base.accuracy);
+}
+
+// 届いた位置を始点の候補に加える。候補が変わったら true。
+function addStartFix(capture: StartCapture, p: GpsPoint): boolean {
+  if (!isMeasuredAfter(p, capture.pressedAt)) {
+    if (capture.best || (capture.stale && p.timestamp <= capture.stale.timestamp)) return false;
+    capture.stale = p;
+    return true;
+  }
+  if (!capture.first || !capture.best) {
+    capture.first = p;
+    capture.best = p;
+    return true;
+  }
+  if (p.accuracy >= capture.best.accuracy) return false;
+  // 打った後に歩き始めた位置を採らないよう、押した直後の位置から離れたものは使わない。
+  if (!isNearStart(capture.first, p) || !isNearStart(capture.best, p)) return false;
+  capture.best = p;
+  return true;
+}
+
+// 集めた候補から始点を決める。位置が1つも無ければ null。不確かとするのは、押した後に
+// 測られた位置が無いときと、採用した位置の誤差が大きいときだけ。
+function resolveStart(
+  capture: StartCapture,
+): { start: { lat: number; lng: number }; uncertain: boolean } | null {
+  const chosen = capture.best ?? capture.stale;
+  if (!chosen) return null;
+  const uncertain = !capture.best || capture.best.accuracy > START_UNCERTAIN_M;
+  return { start: { lat: chosen.lat, lng: chosen.lng }, uncertain };
+}
+
+// 終点待ち。lib/gps の awaitHighAccuracyFix と同じ条件（誤差5m以内・最大10秒・
+// エラーなら null）に「押した時刻より後に測られた位置」を加えたもの。古い位置が
+// 先に届いても、監視を続けたまま次の位置を待つ。
+function awaitFixMeasuredAfter(pressedAt: number): Promise<GpsPoint | null> {
+  if (typeof window === "undefined" || !("geolocation" in navigator)) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (value: GpsPoint | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      navigator.geolocation.clearWatch(watchId);
+      resolve(value);
+    };
+    const timer = setTimeout(() => settle(null), DEFAULT_ACCURACY_TIMEOUT_MS);
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const point: GpsPoint = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+          timestamp: pos.timestamp ?? Date.now(),
+        };
+        if (point.accuracy <= GOOD_ACCURACY_M && isMeasuredAfter(point, pressedAt)) settle(point);
+      },
+      (err) => {
+        console.error("[gps] awaitFixMeasuredAfter ERR", { code: err.code, message: err.message });
+        settle(null);
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+    );
+  });
+}
+
+// ── 保存前の確認（始点が不確か・第1打の1Wの距離が極端）────────────────
+
+const DRIVER_CHECK_MIN_YARDS = 50;
+const DRIVER_CHECK_MAX_YARDS = 350;
+
+type SaveCheckAnswer = "save" | "continue" | "discard";
+
+type SaveCheck = {
+  uncertain: boolean; // 始点が不確か（全番手）
+  range: "short" | "long" | null; // 距離が極端（自動で1Wになる第1打のみ）
+  holeNumber: number;
+  shotNumber: number;
+  yards: number;
+  meters: number;
+  resolve: (answer: SaveCheckAnswer) => void;
+};
+
+function SaveCheckDialog({ check }: { check: SaveCheck }) {
+  const { uncertain, range, resolve } = check;
+  const choices: { answer: SaveCheckAnswer; label: string }[] = [
+    ...(range === "short" ? [{ answer: "continue" as const, label: "計測を続ける" }] : []),
+    ...(uncertain || range === "long" ? [{ answer: "discard" as const, label: "記録しない" }] : []),
+    { answer: "save", label: "このまま保存" },
+  ];
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-xl text-center"
+      >
+        {uncertain && <p className="text-lg font-bold text-amber-700">開始地点が不確かです</p>}
+        {range && <p className="text-lg font-bold text-green-800">この距離で正しいですか？</p>}
+        <div>
+          <p className="text-base text-gray-600">{check.holeNumber}番ホール 第{check.shotNumber}打</p>
+          <p className="text-3xl font-bold text-green-900 tabular-nums">{check.yards}ヤード</p>
+          <p className="text-base text-gray-600 tabular-nums">（{check.meters}m）</p>
+        </div>
+        <div className="space-y-2">
+          {choices.map(({ answer, label }) => (
+            <button
+              key={answer}
+              onClick={() => resolve(answer)}
+              className="w-full py-3.5 rounded-xl bg-white border-2 border-green-600 hover:bg-green-50
+                         active:bg-green-100 text-green-800 text-lg font-bold transition-colors"
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ── 計測途中状態の永続化（A）──────────────────────────────────────────
 // ポケットで画面が消える→バックグラウンドでページ破棄→再読込、誤ってホールを
 // 切り替える、で揮発する「打つ前」の地点を端末に退避し、同じホールに戻ったときに
@@ -3298,7 +3648,8 @@ const CANCEL_UNDO_MS = 10 * 1000;
 type DmInflightEntry = {
   holeId: string;
   start: { lat: number; lng: number };
-  startedAt: number; // 地点を登録した時刻（ミリ秒・Date.now()）。15分期限の起点
+  startedAt: number; // 「打つ前」を押した時刻（ミリ秒・Date.now()）。15分期限の起点
+  uncertain?: boolean; // 始点が不確か（保存前に確認する）。無ければ確か
 };
 
 type DmInflightStore = {
@@ -4460,12 +4811,13 @@ function IdleShotSection({
 
 function ActiveShotPanel({
   hasCurrentHole, creating,
-  dmStart, dmEnd, dmDistance, dmLoading, shotCount, confirming, lastShot, guestMode,
+  started, dmEnd, dmDistance, dmLoading, shotCount, confirming, lastShot, guestMode,
   onShotStart, onShotEnd, onCancel,
 }: {
   hasCurrentHole: boolean;
   creating: boolean;
-  dmStart: { lat: number; lng: number } | null;
+  // 「打つ前」が済んだか。自分のショットは押した直後から、同伴者の計測は始点の確定後に true。
+  started: boolean;
   dmEnd: { lat: number; lng: number } | null;
   dmDistance: { yards: number; meters: number } | null;
   dmLoading: "idle" | "start" | "end";
@@ -4479,7 +4831,7 @@ function ActiveShotPanel({
 }) {
   const disabled = !hasCurrentHole || creating;
 
-  const startDone = !!dmStart;
+  const startDone = started;
   const endDone   = !!dmEnd;
 
   // 2s feedback panel — 「打った後」→ 自動保存の間に出る。Gated on `confirming`
@@ -4529,7 +4881,7 @@ function ActiveShotPanel({
         {dmLoading === "start"
           ? "📡 GPS取得中..."
           : startDone
-            ? "✅ 打点を記録済み"
+            ? guestMode ? "✅ 打点を記録済み" : "✅ 計測中"
             : guestMode
               ? "📍 打つ前に押してね"
               : `📍 第${shotCount + 1}打 打つ前に押してね`}
